@@ -1,0 +1,15 @@
+{
+  "trained_at": "2026-12-03T22:40:18.727925+00:00",
+  "assets": [
+    "AAPL",
+    "MSFT",
+    "NVDA",
+    "BTC-USD",
+    "^FCHI",
+    "EURUSD=X"
+  ],
+  "accuracy": 0.5018656716417911,
+  "anomaly_rate": 0.029228855721393034,
+  "test_start": "2025-12-03",
+  "test_samples": 1608
+}
