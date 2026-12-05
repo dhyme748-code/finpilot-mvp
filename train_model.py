@@ -2,6 +2,8 @@
 
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -12,12 +14,96 @@ import pandas as pd
 import yfinance as yf
 from sklearn.ensemble import IsolationForest, RandomForestClassifier
 
+from web_scraper import (
+    NewsUnavailable, article_date, article_key, lexical_score, scrape_financial_news,
+    seed_sentiment_model, weak_label,
+)
+
 ASSETS = ("AAPL", "MSFT", "NVDA", "BTC-USD", "^FCHI", "EURUSD=X")
 MODEL_PATH = Path(__file__).with_name("finpilot_model.joblib")
 META_PATH = Path(__file__).with_name("model_meta.json")
 HORIZON = 5
 FEATURES = ["return_5d", "return_20d", "volatility_20d", "price_to_ma20", "rsi_14", "volume_change"]
 ANOMALY_FEATURES = [*FEATURES, "return_1d"]
+TREND_FEATURES = [*FEATURES, "web_sentiment", "has_web_news"]
+
+
+def fetch_news(symbol, max_items=12):
+    articles = scrape_financial_news(symbol, max_items)
+    return articles, datetime.now(timezone.utc).isoformat()
+
+
+def collect_news(symbols):
+    batches = {}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        jobs = {symbol: pool.submit(fetch_news, symbol, 100) for symbol in symbols}
+        for symbol, job in jobs.items():
+            try:
+                batches[symbol] = job.result()
+            except NewsUnavailable:
+                continue
+    return batches
+
+
+def merge_news(bundle, batches):
+    """Archive les titres uniques et entraîne le classifieur sur les nouveaux labels faibles."""
+    meta = dict(bundle["meta"])
+    archive = dict(bundle.get("news_archive", {}))
+    for symbol, (articles, _) in batches.items():
+        existing = dict(archive.get(symbol, {}))
+        for article in articles:
+            existing.setdefault(article_key(article), article)
+        archive[symbol] = existing
+
+    sentiment = bundle.get("sentiment_model")
+    if sentiment is None:
+        sentiment = seed_sentiment_model()
+    learned = set(bundle.get("learned_titles", ()))
+    rows = {}
+    for articles, _ in batches.values():
+        for article in articles:
+            key = article_key(article)
+            label = weak_label(article["title"])
+            if label is not None and key not in learned:
+                rows[key] = (article["title"], label)
+    updated = (value for _, value in batches.values())
+    last_web = max(filter(None, [meta.get("last_web_connection"), *updated]), default=None)
+    if rows:
+        vectorizer, classifier = sentiment
+        classifier = deepcopy(classifier)
+        titles, labels = zip(*rows.values())
+        classifier.partial_fit(vectorizer.transform(titles), labels)
+        sentiment = vectorizer, classifier
+        learned.update(rows)
+    meta.update({
+        "articles_scraped": len({key for articles in archive.values() for key in articles}),
+        "articles_learned": len(learned),
+        "last_web_connection": last_web,
+    })
+    return {**bundle, "meta": meta, "news_archive": archive,
+            "sentiment_model": sentiment, "learned_titles": learned}
+
+
+def add_web_features(frame, articles):
+    """Aligne les titres des sept jours précédents sans lire le jour de la clôture."""
+    frame = frame.copy()
+    daily = {}
+    for article in articles:
+        if (published := article_date(article)) is not None:
+            day = pd.Timestamp(published.date())
+            total, count = daily.get(day, (0.0, 0))
+            daily[day] = total + lexical_score(article["title"]), count + 1
+    if not daily:
+        return frame.assign(web_sentiment=0.0, has_web_news=0)
+    news = pd.DataFrame.from_dict(daily, orient="index", columns=["total", "count"])
+    start = min(frame.index.min() - pd.Timedelta(days=7), news.index.min())
+    dates = pd.date_range(start, frame.index.max())
+    past = news.reindex(dates, fill_value=0).rolling(7, min_periods=1).sum().shift(1)
+    past = past.reindex(frame.index).fillna(0)
+    return frame.assign(
+        web_sentiment=past["total"].div(past["count"].where(past["count"].gt(0))).fillna(0),
+        has_web_news=past["count"].gt(0).astype(int),
+    )
 
 
 def trading_days(symbol):
@@ -68,11 +154,38 @@ def atomic_write(path, write):
         temporary.unlink(missing_ok=True)
 
 
-def train_models():
+def save_bundle(bundle):
+    atomic_write(MODEL_PATH, lambda path: joblib.dump(bundle, path, compress=3))
+    atomic_write(META_PATH, lambda path: path.write_text(
+        json.dumps(bundle["meta"], indent=2) + "\n", encoding="utf-8"
+    ))
+
+
+def update_online(symbol, articles, fetched_at):
+    """Recharge l'état persistant avant d'appliquer chaque collecte au plus une fois."""
+    bundle = joblib.load(MODEL_PATH)
+    if bundle.get("news_fetched_at", {}).get(symbol, "") >= fetched_at:
+        return bundle
+    bundle = merge_news(bundle, {symbol: (articles, fetched_at)})
+    bundle["news_fetched_at"] = {**bundle.get("news_fetched_at", {}), symbol: fetched_at}
+    save_bundle(bundle)
+    return bundle
+
+
+def train_models(news_batches=None):
+    bundle = joblib.load(MODEL_PATH) if MODEL_PATH.exists() else {"meta": {}}
+    news_batches = news_batches or {}
+    batches = {**collect_news(symbol for symbol in ASSETS if symbol not in news_batches), **news_batches}
+    bundle = merge_news(bundle, batches)
+    bundle["news_fetched_at"] = {
+        **bundle.get("news_fetched_at", {}), **{symbol: at for symbol, (_, at) in batches.items()},
+    }
     samples = []
     for symbol in ASSETS:
         history = market_history(symbol, "5y")
-        frame = compute_features(history, symbol)
+        frame = add_web_features(
+            compute_features(history, symbol), bundle["news_archive"].get(symbol, {}).values()
+        )
         frame["future_close"] = history["Close"].shift(-HORIZON)
         frame["label_date"] = history.index.to_series().shift(-HORIZON)
         frame["up"] = frame["future_close"].gt(history["Close"])
@@ -90,21 +203,36 @@ def train_models():
     if train["up"].nunique() != 2:
         raise ValueError("L'historique d'entraînement doit contenir des hausses et des baisses.")
     trend = RandomForestClassifier(n_estimators=250, min_samples_leaf=15, random_state=42)
-    trend.fit(train[FEATURES], train["up"])
+    trend.fit(train[TREND_FEATURES], train["up"])
     anomaly = IsolationForest(n_estimators=150, contamination=0.03, random_state=42)
     anomaly.fit(train[ANOMALY_FEATURES])
     meta = {
+        **bundle["meta"],
         "trained_at": datetime.now(timezone.utc).isoformat(),
         "assets": list(ASSETS),
-        "accuracy": float(trend.score(test[FEATURES], test["up"])),
+        "accuracy": float(trend.score(test[TREND_FEATURES], test["up"])),
         "anomaly_rate": float((anomaly.predict(test[ANOMALY_FEATURES]) == -1).mean()),
         "test_start": cutoff.date().isoformat(),
         "test_samples": len(test),
+        "train_samples_with_news": int(train["has_web_news"].sum()),
+        "test_samples_with_news": int(test["has_web_news"].sum()),
+        "production_samples_with_news": int(data["has_web_news"].sum()),
     }
-    bundle = {"trend": trend, "anomaly": anomaly, "meta": meta}
-    # Les métadonnées intégrées restent cohérentes avec le modèle lu par l'application.
-    atomic_write(META_PATH, lambda path: path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8"))
-    atomic_write(MODEL_PATH, lambda path: joblib.dump(bundle, path, compress=3))
+    news_data = data.loc[data["has_web_news"].eq(1)]
+    news_dates = news_data.index.unique()
+    meta.update(news_test_accuracy=None, news_test_samples=0)
+    if len(news_dates) >= 2:
+        news_cutoff = news_dates[int(len(news_dates) * 0.7)]
+        news_train = data.loc[data["label_date"].lt(news_cutoff)]
+        news_test = news_data.loc[news_data.index >= news_cutoff]
+        if news_train["has_web_news"].sum() >= 15 and len(news_test) >= 15:
+            trend.fit(news_train[TREND_FEATURES], news_train["up"])
+            meta["news_test_accuracy"] = float(trend.score(news_test[TREND_FEATURES], news_test["up"]))
+            meta["news_test_samples"] = len(news_test)
+    # Une fois le test mesuré, le modèle de production utilise toutes les cibles maturées.
+    trend.fit(data[TREND_FEATURES], data["up"])
+    bundle.update(trend=trend, anomaly=anomaly, meta=meta)
+    save_bundle(bundle)
     return bundle
 
 
