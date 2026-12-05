@@ -1,6 +1,8 @@
 import re
-import unicodedata
+from html import escape
+from pathlib import Path
 from threading import Lock
+from urllib.parse import quote
 
 import joblib
 import numpy as np
@@ -8,15 +10,80 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
+from knowledge_base import CONFIDENCE_THRESHOLD, find_best_card, normalize
 from train_model import (
-    ANOMALY_FEATURES, FEATURES, MODEL_PATH, compute_features, market_history,
-    trading_days, train_models,
+    ANOMALY_FEATURES, FEATURES, MODEL_PATH, TREND_FEATURES, add_web_features,
+    compute_features, fetch_news, market_history, trading_days, train_models, update_online,
+)
+from web_scraper import (
+    NewsUnavailable, article_date, impact_label, score_articles, scrape_general_concept,
+    scrape_macro_news,
 )
 
-st.set_page_config(page_title="FinPilot — IA financière", page_icon="📈", layout="wide")
+st.set_page_config(page_title="TECHNO — Terminal IA FinTech", layout="wide")
+st.html(Path(__file__).with_name(".streamlit") / "techno.css")
+
+AVATARS = {
+    role: "data:image/svg+xml;utf8," + quote(
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">{shapes}</svg>'
+    )
+    for role, shapes in {
+        "assistant": (
+            '<rect x="2" y="2" width="44" height="44" rx="11" fill="#070C14" stroke="#00E5FF" stroke-width="2"/>'
+            '<path d="M12 14h24v6h-9v15h-6V20h-9z" fill="#00E5FF"/>'
+            '<path d="M14 15h20" stroke="#B6FAFF" stroke-width="1.5"/>'
+        ),
+        "user": (
+            '<circle cx="24" cy="24" r="21.5" fill="#1E293B" stroke="#475569" stroke-width="2"/>'
+            '<path d="m19 16 9 8-9 8" fill="none" stroke="#F8FAFC" stroke-width="2.5" '
+            'stroke-linecap="round" stroke-linejoin="round"/>'
+        ),
+    }.items()
+}
 
 QUICK_TICKERS = (("AAPL", "NVDA"), ("BTC-USD", "^FCHI"))
 QUICK_QUESTIONS = ("Analyser la volatilité", "Identifier les risques clés", "Résumer la tendance")
+TICKER_ALIASES = {
+    "apple": "AAPL", "aapl": "AAPL", "nvidia": "NVDA", "nvda": "NVDA",
+    "bitcoin": "BTC-USD", "btc": "BTC-USD", "btc-usd": "BTC-USD",
+    "cac": "^FCHI", "cac 40": "^FCHI", "^fchi": "^FCHI", "fchi": "^FCHI",
+    "microsoft": "MSFT", "msft": "MSFT", "tesla": "TSLA", "tsla": "TSLA",
+    "euro": "EURUSD=X", "eur/usd": "EURUSD=X", "eurusd=x": "EURUSD=X",
+}
+TICKER_ALIAS_PATTERN = re.compile(
+    r"(?<!\w)(?:" + "|".join(
+        re.escape(alias).replace(r"\ ", r"\s+").replace("/", r"\s*/\s*")
+        for alias in sorted(TICKER_ALIASES, key=len, reverse=True)
+    ) + r")(?!\w)",
+    re.IGNORECASE,
+)
+NON_TICKER_WORDS = {
+    "VAR", "RSI", "SHARPE", "USD", "EUR", "IA", "AI", "WEB", "RSS", "API", "ETF", "CEO", "PE",
+    "LE", "LA", "LES", "UN", "UNE", "DE", "DU", "DES", "EN", "ET", "EST", "CE",
+    "SUR", "POUR", "QUI", "QUE", "QUOI", "QUEL", "QUELS", "DANS", "PEUX", "AVEC",
+    "TU", "ME", "MOI", "SON", "SES", "TOUT", "MERCI", "STP", "SVP", "RISQUE",
+    "RATIO", "COURS", "PRIX", "ACTION", "MARCHE", "DEFINE", "WHAT", "THE", "HOW",
+    "BCE", "FED", "PER", "PEA", "PIB", "GDP", "BFR", "WACC", "DCF", "SMA", "EMA",
+    "TER", "IPC", "TAUX", "MOYEN", "ACHAT", "VENTE", "FAIRE", "FONDS", "CRYPTO", "INDICE",
+}
+
+
+def detect_ticker_from_text(text):
+    """Reconnaît les alias explicites, puis les symboles écrits en majuscules."""
+    if match := TICKER_ALIAS_PATTERN.search(text):
+        alias = re.sub(r"\s*/\s*", "/", " ".join(match.group().lower().split()))
+        return TICKER_ALIASES[alias]
+    if match := re.search(r"(?<!\w)\$([A-Z]{2,6})(?!\w)", text):
+        return match.group(1)
+    return next(
+        (word for word in re.findall(r"(?<!\w)[A-Z]{2,6}(?!\w)", text) if word not in NON_TICKER_WORDS),
+        None,
+    )
+
+
+def select_chat_ticker():
+    if ticker := detect_ticker_from_text(st.session_state["chat_prompt"]):
+        st.session_state["symbol"] = ticker
 
 
 @st.cache_resource
@@ -32,6 +99,40 @@ def load_model(version):
 @st.cache_data(ttl=300, max_entries=32, show_spinner=False)
 def load_market_data(symbol):
     return market_history(symbol, "1y")
+
+
+@st.cache_data(ttl=600, max_entries=32, show_spinner=False)
+def load_news(symbol):
+    return fetch_news(symbol, 100)
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def load_macro_news():
+    return scrape_macro_news()
+
+
+@st.cache_data(ttl=3600, max_entries=128, show_spinner=False)
+def load_general_concept(question):
+    return scrape_general_concept(question)
+
+
+def is_macro_question(question):
+    query = normalize(question).replace("’", "'")
+    current = re.search(r"\b(?:aujourd'hui|actuel\w*|recent\w*|dernie\w*|cette semaine|en ce moment)\b", query)
+    market_topic = re.search(
+        r"\b(?:marches?|bourse|economie|macro\w*|inflation|taux|emploi|croissance|actualites?|"
+        r"bce|fed|financ\w*|indices|conjoncture)\b", query
+    )
+    if current and market_topic:
+        return True
+    theoretical = re.search(r"\b(?:comment|pourquoi|explique\w*|definition|c'est quoi|qu'est-ce)\b", query)
+    return not theoretical and bool(
+        re.search(
+            r"\b(?:actualites?|point (?:de )?marche|point macro|tour d'horizon|"
+            r"situation economique|etat des marches|bilan economique)\b", query
+        )
+        or query.strip(" ?!.") in {"marche", "marches", "economie", "bourse", "macro", "macroeconomie", "conjoncture"}
+    )
 
 
 def market_indicators(history, symbol, model):
@@ -59,7 +160,11 @@ def market_indicators(history, symbol, model):
     if model is not None and not latest[ANOMALY_FEATURES].isna().any().any():
         trend = model["trend"]
         up_class = list(trend.classes_).index(True)
-        probability = trend.predict_proba(latest[FEATURES])[0, up_class]
+        columns = list(getattr(trend, "feature_names_in_", FEATURES))
+        if columns == TREND_FEATURES:
+            articles = model.get("news_archive", {}).get(symbol, {}).values()
+            latest = add_web_features(latest, articles)
+        probability = trend.predict_proba(latest[columns])[0, up_class]
         anomaly = bool(model["anomaly"].predict(latest[ANOMALY_FEATURES])[0] == -1)
 
     return {
@@ -82,22 +187,97 @@ def format_value(value, spec):
     return format(value, spec) if np.isfinite(value) else "Indisponible"
 
 
-def assistant_reply(question, symbol, indicators):
-    normalized = unicodedata.normalize("NFKD", question.lower())
-    query = "".join(char for char in normalized if not unicodedata.combining(char))
-    sections = {
-        "volatil": "La volatilité mesure l'amplitude des fluctuations à partir des rendements journaliers.",
-        "risque": "Le score FinPilot combine la volatilité relative, le drawdown et la VaR.",
-        "tendance": "La probabilité haussière estime la chance d'une clôture supérieure dans cinq séances.",
-        "var": "La VaR historique à 95 % estime le seuil de perte à une séance dépassé par environ 5 % des rendements observés.",
-        "rsi": "Le RSI mesure la dynamique récente sur une échelle de 0 à 100. Les seuils usuels sont 30 et 70.",
-        "sharpe": "Le ratio de Sharpe rapporte le rendement au risque. FinPilot utilise un taux sans risque de 0 %.",
-        "drawdown": "Le drawdown maximal mesure le recul le plus marqué depuis un sommet de la période.",
-        "anomal": "Le modèle d'anomalies repère les configurations inhabituelles de prix et de volume, quand ce dernier est disponible.",
-    }
-    explanations = [value for key, value in sections.items() if re.search(rf"\b{key}", query)]
+def escape_markdown(text):
+    return re.sub(r"([\\`*_{}\[\]<>|])", r"\\\1", text)
+
+
+def article_line(article):
+    title = escape_markdown(article["title"])
+    source = escape_markdown(article["source"])
+    url = quote(article["url"], safe=":/?&=+%#;,@!$'~")
+    published = article_date(article)
+    date = published.strftime("%d/%m/%Y") if published else "Date indisponible"
+    line = f"[{title}]({url}) · {source} · {date}"
+    if "sentiment" in article:
+        line += f" · **{impact_label(article['sentiment'])}**"
+    return line
+
+
+def render_news_cards(articles):
+    cards = []
+    for article in articles[:5]:
+        impact = impact_label(article["sentiment"])
+        published = article_date(article)
+        date = published.strftime("%d/%m/%Y") if published else "Date indisponible"
+        title = escape(article["title"])
+        url = escape(article["url"], quote=True)
+        headline = f'<a href="{url}" target="_blank" rel="noopener noreferrer">{title}</a>'
+        cards.append(
+            '<article class="techno-article">'
+            f'{headline}<div class="techno-article-meta">'
+            f'<span>{escape(article["source"])} · {date}</span>'
+            f'<span class="techno-impact {impact.lower()}">{impact.upper()}</span>'
+            '</div></article>'
+        )
+    st.html('<div class="techno-feed">' + "".join(cards) + '</div>')
+
+
+def render_chat_message(role, content):
+    with st.chat_message(role, avatar=AVATARS[role]):
+        if role == "assistant":
+            st.html('<div class="techno-analysis-label">TECHNO • ANALYSE IA</div>')
+            content = content.replace("Score FinPilot", "Score TECHNO").replace(
+                "Fonctionnement de FinPilot", "Fonctionnement de TECHNO"
+            ).replace("FinPilot calcule", "TECHNO calcule")
+        st.markdown(content)
+
+
+def general_reply(question):
+    card, similarity = find_best_card(question)
+    reference = load_general_concept(question) if similarity < CONFIDENCE_THRESHOLD else None
+    sections = []
+    if card is not None and similarity >= 0.12:
+        label = "Fiche proche · " if similarity < CONFIDENCE_THRESHOLD else ""
+        sections.append(f"**{label}{card.titre}**\n\n{card.contenu}")
+    if reference:
+        title = escape_markdown(reference["title"])
+        summary = escape_markdown(reference["summary"])
+        sections.append(f"**Complément Wikipédia · {title}**\n\n{summary}\n\n[Lire l'article]({reference['url']})")
+    return "\n\n".join(sections) or "Je n’ai pas trouvé de fiche financière suffisamment proche. Pouvez-vous préciser le terme ou le mécanisme à expliquer ?"
+
+
+def macro_reply():
+    lines = ["**Point marché · Variation depuis la clôture précédente**"]
+    for symbol, name in (("^FCHI", "CAC 40"), ("^GSPC", "S&P 500"), ("BTC-USD", "Bitcoin")):
+        try:
+            close = load_market_data(symbol)["Close"].dropna()
+            if len(close) < 2:
+                raise ValueError("Deux clôtures sont nécessaires.")
+            change = close.iloc[-1] / close.iloc[-2] - 1
+            lines.append(f"- **{name} ({symbol})** · {change:+.2%} au {close.index[-1]:%d/%m/%Y}")
+        except Exception:
+            lines.append(f"- **{name} ({symbol})** · Données indisponibles")
+    try:
+        headlines = load_macro_news()
+    except NewsUnavailable:
+        headlines = []
+    lines.extend(["", "**Actualité macroéconomique · Google News France**"])
+    lines.extend([f"- {article_line(article)}" for article in headlines] or ["Aucun titre disponible."])
+    return "\n".join(lines)
+
+
+def assistant_reply(question, symbol, indicators, news):
+    query = normalize(question)
+    news_summary = "Aucun titre récent disponible."
+    if news:
+        news_summary = "**Derniers titres et sentiment estimé**\n\n" + "\n".join(
+            f"- {article_line(article)}" for article in news[:3]
+        )
     if indicators is None:
-        return " ".join(explanations + ["Sélectionnez un actif avec des données disponibles pour obtenir une analyse chiffrée."])
+        return "\n\n".join([
+            f"Les indicateurs de marché sont indisponibles pour **{symbol}**." if symbol
+            else "Sélectionnez un actif à analyser.", news_summary,
+        ])
 
     data = indicators
     date = data["recent"].index[-1].strftime("%d/%m/%Y")
@@ -109,7 +289,7 @@ def assistant_reply(question, symbol, indicators):
     risk = (
         f"**Risque.** Volatilité annualisée sur 20 séances {format_value(data['volatility'], '.1%')}. "
         f"VaR 95 % à une séance {format_value(data['var'], '.2%')}. "
-        f"Score FinPilot {format_value(data['score'], '.0f')}/100, "
+        f"Score TECHNO {format_value(data['score'], '.0f')}/100, "
         f"Sharpe {format_value(data['sharpe'], '.2f')}, "
         f"drawdown maximal sur 30 jours {format_value(data['drawdown'], '.1%')}."
     )
@@ -119,9 +299,7 @@ def assistant_reply(question, symbol, indicators):
         None: "Le détecteur d'anomalies est indisponible pour cette observation.",
     }[data["anomaly"]]
     summary = [trend, risk] if "tendance" in query or "rsi" in query else [risk, trend]
-    if not explanations:
-        explanations = ["Voici la synthèse disponible pour l'actif sélectionné."]
-    return "\n\n".join([f"**{symbol} · Données au {date}**", *explanations, *summary, anomaly])
+    return "\n\n".join([f"**{symbol} · Données au {date}**", *summary, anomaly, news_summary])
 
 
 st.session_state.setdefault("symbol", "AAPL")
@@ -129,11 +307,11 @@ st.session_state.setdefault("messages", [])
 st.session_state.setdefault("training_attempted", False)
 
 with st.sidebar:
-    st.subheader("Configuration")
-    with st.container(border=True):
-        st.markdown("**Moteur FinTech Propriétaire**")
+    with st.container(key="techno_engine"):
+        st.subheader("Moteur IA TECHNO")
+        web_status = st.container()
         status = st.container()
-        retrain = st.button("Réentraîner sur les dernières données", key="retrain", width="stretch")
+        retrain = st.button("Scrapper & Réentraîner maintenant", key="retrain", width="stretch")
     st.markdown("#### Accès rapide")
     for pair in QUICK_TICKERS:
         for column, ticker in zip(st.columns(2), pair):
@@ -146,40 +324,84 @@ with st.sidebar:
     ).strip().upper()
     st.caption("Source des cours ajustés · Yahoo Finance. Les données peuvent être retardées.")
 
-st.badge("MARCHÉ & IA LOCALE", color="green")
-st.title("FinPilot")
-st.markdown("### Votre copilote IA pour la finance")
+st.html(
+    '<header class="techno-hero">'
+    f'<img src="{AVATARS["assistant"]}" alt="">'
+    '<div><h1>TECHNO</h1><p>Terminal IA FinTech</p></div>'
+    '</header>'
+)
+
+if symbol and not re.fullmatch(r"[A-Z0-9.^=\-]{1,24}", symbol):
+    st.warning("Saisissez un symbole financier valide.")
+    symbol = ""
+
+batch = None
+if symbol:
+    if retrain:
+        load_news.clear(symbol)
+    try:
+        with st.spinner(f"Collecte des actualités de {symbol}…"):
+            batch = load_news(symbol)
+    except NewsUnavailable:
+        pass
+
+def current_model():
+    if MODEL_PATH.exists():
+        return load_model(MODEL_PATH.stat().st_mtime_ns)
+    return None
+
 
 model = None
 with status:
-    if retrain or (not MODEL_PATH.exists() and not st.session_state.training_attempted):
+    try:
+        model = current_model()
+    except Exception as exc:
+        st.warning(f"Chargement du modèle impossible · {exc}")
+    needs_training = model is None or list(model["trend"].feature_names_in_) != TREND_FEATURES
+    if retrain or (needs_training and not st.session_state.training_attempted):
         st.session_state.training_attempted = True
         try:
-            with st.spinner("Entraînement sur cinq ans de données…"):
+            with st.spinner("Collecte des titres et entraînement sur cinq ans de cours…"):
                 with training_lock():
-                    if retrain or not MODEL_PATH.exists():
-                        train_models()
+                    model = current_model()
+                    if retrain or model is None or list(model["trend"].feature_names_in_) != TREND_FEATURES:
+                        model = train_models({symbol: batch} if batch is not None else None)
             if retrain:
                 load_market_data.clear()
         except Exception as exc:
             st.warning(f"Entraînement indisponible · {exc}")
-    try:
-        if MODEL_PATH.exists():
-            model = load_model(MODEL_PATH.stat().st_mtime_ns)
-    except Exception as exc:
-        st.warning(f"Chargement du modèle impossible · {exc}")
+    if model is not None and batch is not None and model.get("news_fetched_at", {}).get(symbol, "") < batch[1]:
+        try:
+            with training_lock():
+                model = update_online(symbol, *batch)
+        except Exception as exc:
+            st.warning(f"Apprentissage des titres indisponible · {exc}")
     if model is None:
         st.error("Moteur indisponible")
     else:
         meta = model["meta"]
-        st.success("Moteur actif")
         st.metric("Précision sur le test chronologique", format_value(meta["accuracy"], ".1%"))
         st.caption(f"Entraîné le {meta['trained_at'][:10]} · {', '.join(meta['assets'])}")
+        if "articles_scraped" in meta:
+            st.caption(f"{meta['articles_scraped']} titres uniques collectés · {meta['articles_learned']} appris")
+        if meta.get("news_test_samples"):
+            st.caption(
+                f"Test sur séances avec actualités · {meta['news_test_accuracy']:.1%} "
+                f"sur {meta['news_test_samples']} observations"
+            )
 
+with web_status:
+    system_label = "SYSTÈME EN LIGNE" if model is not None else "MOTEUR INDISPONIBLE"
+    web_label = "WEB ACTIF" if batch is not None else "FLUX WEB INDISPONIBLES"
+    state_class = "" if model is not None and batch is not None else " is-limited"
+    st.html(
+        f'<div class="techno-system{state_class}">'
+        f'<span class="techno-dot" aria-hidden="true">●</span>{system_label} • {web_label}</div>'
+    )
+
+news = score_articles(batch[0][:12], model.get("sentiment_model") if model else None) if batch else []
+news_score = float(np.mean([article["sentiment"] for article in news])) if news else np.nan
 indicators = None
-if symbol and not re.fullmatch(r"[A-Z0-9.^=\-]{1,24}", symbol):
-    st.warning("Saisissez un symbole financier valide.")
-    symbol = ""
 if symbol:
     with st.spinner(f"Chargement des données de {symbol}…"):
         try:
@@ -192,7 +414,6 @@ if indicators is not None:
     data = indicators
     recent = data["recent"]
     close = recent["Close"]
-    st.markdown(f"#### Marché · {symbol} · 30 derniers jours")
     if model is not None and symbol not in model["meta"]["assets"]:
         st.caption("Actif hors du périmètre d'entraînement. Les signaux IA sont extrapolés.")
     market_cards = (
@@ -202,65 +423,96 @@ if indicators is not None:
         ("Plus bas", format_value(recent["Low"].min(), ",.2f")),
         ("Volatilité annualisée", format_value(data["volatility"], ".1%")),
     )
-    for column, (label, value) in zip(st.columns(5), market_cards):
-        column.metric(label, value, border=True)
     risk_cards = (
-        ("Score de Risque FinPilot (/100)", format_value(data["score"], ".0f"),
+        ("Score de Risque TECHNO /100", format_value(data["score"], ".0f"),
          "50 % rang de volatilité sur un an, 30 % drawdown sur 30 jours (plafond de 20 %), "
          "20 % VaR à 95 % (plafond de 5 %). Un score élevé indique un risque plus marqué."),
         ("Probabilité haussière IA", format_value(data["probability"], ".1%"),
          "Estimation du modèle pour les cinq prochaines séances."),
         ("Ratio de Sharpe", format_value(data["sharpe"], ".2f"),
          "Annualisé sur les rendements des 30 derniers jours, avec un taux sans risque nul."),
-        ("Drawdown maximal (30j)", format_value(data["drawdown"], ".1%"),
+        ("Drawdown max. (30j)", format_value(data["drawdown"], ".1%"),
          "Plus fort recul de clôture depuis un sommet des 30 derniers jours."),
+        ("Sentiment Web (Live)", format_value(news_score, "+.2f"),
+         "Moyenne des scores des titres récents, de −1 à +1. Le score décrit le ton des titres."),
     )
-    for column, (label, value, help_text) in zip(st.columns(4), risk_cards):
-        column.metric(label, value, help=help_text, border=True)
+    with st.container(key="techno_kpis"):
+        for column, (label, value, help_text) in zip(st.columns(5), risk_cards):
+            column.metric(label, value, help=help_text, border=True, height="stretch")
     if data["anomaly"]:
         st.warning("Anomalie de marché détectée sur la dernière observation.")
 
     price_chart = go.Figure(go.Scatter(
         x=close.index, y=close, mode="lines", name="Clôture ajustée",
-        line={"color": "#00D4AA", "width": 2.5, "shape": "spline"},
+        line={"color": "#00E5FF", "width": 2.5, "shape": "spline"},
         fill="tozeroy",
         fillgradient={
             "type": "vertical",
-            "colorscale": [[0, "rgba(0, 212, 170, 0.015)"], [1, "rgba(0, 212, 170, 0.22)"]],
+            "colorscale": [[0, "rgba(0, 229, 255, 0.015)"], [1, "rgba(0, 229, 255, 0.28)"]],
         },
         hovertemplate="%{x|%d %b %Y}<br>%{y:,.2f}<extra></extra>",
     ))
     price_chart.update_layout(
-        height=360, margin={"l": 12, "r": 12, "t": 24, "b": 12},
+        height=375, margin={"l": 12, "r": 20, "t": 16, "b": 12},
         paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
-        font={"color": "#F8FAFC"}, hovermode="x unified", showlegend=False,
-        xaxis={"gridcolor": "rgba(148, 163, 184, 0.12)", "zeroline": False},
-        yaxis={"title": "Cours en devise de cotation", "gridcolor": "rgba(148, 163, 184, 0.12)",
-               "zeroline": False, "rangemode": "normal"},
+        font={"family": "JetBrains Mono, monospace", "color": "#A7B9CF", "size": 11},
+        hovermode="x unified", showlegend=False,
+        hoverlabel={"bgcolor": "#0B1929", "bordercolor": "#246577", "font": {"color": "#EDF6FF"}},
+        xaxis={"gridcolor": "rgba(148, 163, 184, 0.07)", "zeroline": False, "tickformat": "%d/%m"},
+        yaxis={"gridcolor": "rgba(148, 163, 184, 0.09)", "zeroline": False,
+               "rangemode": "normal", "side": "right"},
     )
-    st.plotly_chart(
-        price_chart, width="stretch", theme=None,
-        alt=f"Évolution du cours de clôture de {symbol} sur 30 jours",
-    )
-    st.caption(f"Clôtures ajustées du {close.index[0]:%d/%m/%Y} au {close.index[-1]:%d/%m/%Y}.")
+
+if symbol:
+    with st.container(key="techno_market"):
+        if indicators is not None:
+            chart_column, news_column = st.columns((2.3, 1), gap="medium")
+            with chart_column.container(key="techno_chart"):
+                st.subheader(f"{symbol} · Marché sur 30 jours")
+                st.caption(f"Clôtures ajustées du {close.index[0]:%d/%m/%Y} au {close.index[-1]:%d/%m/%Y}.")
+                with st.container(key="techno_quotes"):
+                    for column, (label, value) in zip(st.columns(5), market_cards):
+                        column.metric(label, value, border=True)
+                st.plotly_chart(
+                    price_chart, width="stretch", theme=None, config={"displaylogo": False},
+                    alt=f"Évolution du cours de clôture de {symbol} sur 30 jours",
+                )
+        else:
+            news_column = st.container()
+            with st.container(key="techno_kpis"):
+                st.metric("Sentiment Web (Live)", format_value(news_score, "+.2f"), border=True)
+        with news_column.container(key="techno_news"):
+            st.subheader("Flux d’actualités")
+            if news:
+                render_news_cards(news)
+            else:
+                st.caption("Aucun article disponible pour cet actif.")
 
 st.divider()
-st.markdown("#### Questions rapides")
+st.subheader("Assistant TECHNO")
 quick_prompt = None
 for column, question, key in zip(st.columns(3), QUICK_QUESTIONS, ("volatility", "risks", "trend")):
     if column.button(question, key=f"quick_{key}", width="stretch"):
         quick_prompt = question
 
 for message in st.session_state.messages:
-    with st.chat_message(message["role"]):
-        st.markdown(message["content"])
+    render_chat_message(message["role"], message["content"])
 
-prompt = st.chat_input("Posez une question sur les indicateurs ou l'actif sélectionné…") or quick_prompt
+chat_prompt = st.chat_input(
+    "Interroger TECHNO sur un actif, le marché ou un concept…",
+    key="chat_prompt", on_submit=select_chat_ticker,
+)
+prompt = chat_prompt or quick_prompt
 if prompt:
-    for role, content in (("user", prompt), ("assistant", assistant_reply(prompt, symbol, indicators))):
+    if not chat_prompt or detect_ticker_from_text(prompt):
+        answer = assistant_reply(prompt, symbol, indicators, news)
+    elif is_macro_question(prompt):
+        answer = macro_reply()
+    else:
+        answer = general_reply(prompt)
+    for role, content in (("user", prompt), ("assistant", answer)):
         st.session_state.messages.append({"role": role, "content": content})
-        with st.chat_message(role):
-            st.markdown(content)
+        render_chat_message(role, content)
 
 if st.session_state.messages and st.button("Effacer la conversation"):
     st.session_state.messages = []
