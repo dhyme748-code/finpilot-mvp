@@ -1,6 +1,5 @@
 import re
 from html import escape
-from pathlib import Path
 from threading import Lock
 from urllib.parse import quote
 
@@ -21,7 +20,169 @@ from web_scraper import (
 )
 
 st.set_page_config(page_title="TECHNO — Terminal IA FinTech", layout="wide")
-st.html(Path(__file__).with_name(".streamlit") / "techno.css")
+st.html("""
+<style>
+@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap');
+
+.stApp {
+    --techno-cyan: #00e5ff;
+    --techno-muted: #9aaac1;
+    --techno-line: rgba(125, 161, 197, .2);
+    --techno-mono: "JetBrains Mono", ui-monospace, monospace;
+    --techno-display: "Space Grotesk", system-ui, sans-serif;
+    background: radial-gradient(ellipse at 75% 0%, #0c2537 0%, transparent 42%),
+        linear-gradient(155deg, #04070f 20%, #0a1120 100%);
+}
+
+#MainMenu, footer, [data-testid="stToolbarActions"] { display: none; }
+[data-testid="stHeader"] { background: transparent; }
+[data-testid="stMainBlockContainer"] { max-width: 1540px; padding-top: 3.4rem; }
+.stApp h1, .stApp h2, .stApp h3, .stApp h4 { font-family: var(--techno-display); }
+.stApp a { color: #77ecff; }
+
+.techno-hero {
+    display: flex;
+    align-items: center;
+    gap: clamp(1rem, 3vw, 2rem);
+    padding: clamp(1.4rem, 3vw, 2.7rem);
+    min-height: 150px;
+    border: 1px solid var(--techno-line);
+    border-radius: 20px;
+    background: radial-gradient(ellipse at 92% 20%, #0c324a 0%, transparent 63%),
+        repeating-linear-gradient(90deg, transparent 0 39px, #51bace13 39px 40px),
+        repeating-linear-gradient(0deg, transparent 0 39px, #51bace13 39px 40px), #091321;
+    box-shadow: inset 0 1px 0 #53def333, 0 20px 55px #0004;
+}
+.techno-hero img { width: clamp(48px, 7vw, 82px); flex: 0 0 auto; }
+.techno-hero h1 {
+    margin: 0;
+    padding: 0;
+    color: #f0fbff;
+    font-weight: 700;
+    font-size: clamp(2.4rem, 7vw, 4.9rem);
+    letter-spacing: -.075em;
+    line-height: .96;
+}
+.techno-hero p { margin: .55rem 0 0; color: #b3c9df; font: 500 .78rem var(--techno-mono); }
+
+[data-testid="stSidebar"] {
+    background: linear-gradient(168deg, #0d1929, #070e19 72%);
+    border-right: 1px solid var(--techno-line);
+}
+.st-key-techno_engine {
+    padding: 1rem;
+    border-radius: 14px;
+    border: 1px solid #00e5ff30;
+    background: linear-gradient(145deg, #10304470, #0b1525 70%);
+    box-shadow: inset 2px 0 #00e5ff9c;
+}
+.techno-system {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    color: #77efd1;
+    font: 600 .68rem var(--techno-mono);
+    letter-spacing: .025em;
+}
+.techno-system.is-limited { color: #fbbf80; }
+.techno-system .techno-dot { font-size: .85rem; text-shadow: 0 0 12px currentColor; }
+[data-testid="stSidebar"] .stButton button, [data-testid="stSidebar"] input {
+    font-family: var(--techno-mono);
+}
+.stApp button[kind="secondary"] { transition: border-color .2s, background-color .2s; }
+.stApp button[kind="secondary"]:hover { border-color: var(--techno-cyan); background: #102a3a; }
+
+.st-key-techno_chart, .st-key-techno_news {
+    height: 100%;
+    background: linear-gradient(153deg, #102035b8, #0a1422c7 70%);
+    border: 1px solid var(--techno-line);
+    border-radius: 16px;
+    padding: clamp(.85rem, 2vw, 1.35rem);
+}
+.st-key-techno_kpis [data-testid="stMetric"],
+.st-key-techno_chart [data-testid="stMetric"] {
+    border: 1px solid var(--techno-line);
+    border-radius: 13px;
+    background: linear-gradient(145deg, #14283bba, #0c1729a8);
+    backdrop-filter: blur(14px);
+}
+.st-key-techno_kpis [data-testid="stMetric"] { box-shadow: inset 0 2px 0 #00e5ff70; }
+[data-testid="stMetricValue"] { font-family: var(--techno-mono); font-size: clamp(1.1rem, 2vw, 1.65rem); }
+[data-testid="stMetricLabel"] p { color: #b7c8dc; }
+.st-key-techno_chart [data-testid="stMetricValue"] { font-size: clamp(.85rem, 1.5vw, 1.15rem); }
+[data-testid="stCaptionContainer"] { color: var(--techno-muted); }
+
+.techno-feed { display: grid; gap: .65rem; }
+.techno-article {
+    display: grid;
+    gap: .4rem;
+    padding: .75rem .85rem;
+    min-width: 0;
+    border: 1px solid #344962;
+    border-radius: 11px;
+    background: #0a1525;
+}
+.techno-article a { color: #e4effa; text-decoration: none; font-weight: 600; overflow-wrap: anywhere; }
+.techno-article a:hover { color: var(--techno-cyan); text-decoration: underline; }
+.techno-article-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: .35rem .65rem;
+    color: var(--techno-muted);
+    font: 400 .66rem var(--techno-mono);
+}
+.techno-impact {
+    border: 1px solid currentColor;
+    border-radius: 4px;
+    padding: .13rem .38rem;
+    color: #abbcd2;
+    background: #25364b;
+}
+.techno-impact.haussier { color: #6ee7b7; background: #12392e; }
+.techno-impact.baissier { color: #fda4a0; background: #422433; }
+
+[data-testid="stChatMessage"] {
+    background: rgba(15, 23, 42, .78);
+    backdrop-filter: blur(14px);
+    border: 1px solid #4755698c;
+    border-radius: 14px;
+    padding: 1.05rem 1.15rem;
+}
+[data-testid="stChatMessage"]:has(.techno-analysis-label) {
+    border-color: #00e5ff64;
+    box-shadow: inset 0 1px #00e5ff26;
+}
+.techno-analysis-label {
+    color: #72edff;
+    font: 600 .68rem var(--techno-mono);
+    letter-spacing: .11em;
+}
+[data-testid="stBottomBlockContainer"] { background: #080f1beb; backdrop-filter: blur(18px); }
+[data-testid="stChatInput"] [data-baseweb="textarea"] {
+    background: #101e30;
+    border: 1px solid #2d4d69;
+    border-radius: 13px;
+}
+[data-testid="stChatInput"] [data-baseweb="textarea"]:focus-within {
+    border-color: var(--techno-cyan);
+    box-shadow: 0 0 0 2px #00e5ff22;
+}
+[data-testid="stChatInputSubmitButton"] { color: var(--techno-cyan); }
+
+@media (max-width: 960px) {
+    .st-key-techno_market [data-testid="stHorizontalBlock"],
+    .st-key-techno_kpis [data-testid="stHorizontalBlock"] { flex-wrap: wrap; }
+    .st-key-techno_market [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+        flex: 1 1 100%;
+    }
+    .st-key-techno_quotes [data-testid="stHorizontalBlock"] > [data-testid="stColumn"],
+    .st-key-techno_kpis [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+        flex: 1 1 28%;
+    }
+}
+</style>
+""")
 
 AVATARS = {
     role: "data:image/svg+xml;utf8," + quote(
