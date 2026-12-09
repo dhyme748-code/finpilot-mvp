@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>MECA</title>
+<style>
+  :root{font:16px Inter,system-ui,sans-serif;color:#ececec;background:#000;--muted:#a1a1a1;--line:#1f1f1f}
+  *{box-sizing:border-box}
+  body{margin:0}
+  button,textarea{font:inherit;color:inherit}
+  button{cursor:pointer;background:none;border:0}
+  button:focus-visible,a:focus-visible,summary:focus-visible{outline:2px solid #eee;outline-offset:3px}
+  .shell{display:grid;grid-template-columns:252px minmax(0,1fr);height:100dvh}
+  .shell.closed{grid-template-columns:minmax(0,1fr)}
+  aside{display:flex;flex-direction:column;min-height:0;padding:24px 16px;background:#0a0a0a;border-right:1px solid var(--line)}
+  aside[hidden]{display:none}
+  .brand{margin:0 6px 22px;font-size:.86rem;font-weight:750;letter-spacing:.18em}
+  .new{width:100%;border:1px solid #303030;border-radius:10px;padding:10px;text-align:left;background:#141414}
+  h2{color:var(--muted);font-size:.77rem;margin:28px 6px 10px}
+  #history{overflow:auto}
+  .row{display:flex;align-items:center;border-radius:8px;gap:4px}
+  .row:hover,.row.active,.new:hover{background:#1a1a1a}
+  .open{min-width:0;flex:1;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:9px 5px 9px 8px;font-size:.88rem}
+  .delete{flex:none;padding:6px 10px;color:var(--muted)}
+  .delete:hover{color:#fff}
+  main{display:flex;min-width:0;min-height:0;flex-direction:column}
+  .top{display:flex;align-items:center;height:54px;padding:0 16px;flex:none}
+  #toggle{font-size:1.15rem;border:1px solid var(--line);border-radius:8px;padding:5px 10px}
+  #toggle:hover{background:#171717}
+  #thread{flex:1;overflow:auto;min-height:0}
+  #messages,.composer{width:min(760px,calc(100% - 32px));margin-inline:auto}
+  #messages{display:flex;flex-direction:column;gap:24px;padding:22px 0}
+  .bubble{align-self:flex-end;background:#242424;border-radius:20px;max-width:min(86%,550px);padding:11px 16px;white-space:pre-wrap;overflow-wrap:anywhere}
+  .answer{display:grid;grid-template-columns:24px minmax(0,1fr);gap:10px;line-height:1.56}
+  .answer-body{min-width:0;overflow-wrap:anywhere}
+  .answer-body p{margin:0 0 .65rem;white-space:pre-wrap}
+  .mark{font-weight:850;text-align:center}
+  .links{margin:10px 0 0;padding-left:19px;color:var(--muted);font-size:.86rem}
+  a{color:#ececec;text-decoration-color:#707070;text-underline-offset:3px}
+  details{margin-top:12px;border:1px solid #282828;background:#080808;border-radius:11px;padding:10px 12px}
+  summary{cursor:pointer;font-size:.87rem}
+  dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:10px;margin:12px 0}
+  dl div{border-top:1px solid #282828;padding-top:7px}
+  dt{color:var(--muted);font-size:.75rem}
+  dd{margin:3px 0 0;font-variant-numeric:tabular-nums}
+  canvas{display:block;width:100%;height:160px}
+  .composer{flex:none;padding-bottom:max(18px,env(safe-area-inset-bottom))}
+  .composer h1{display:none;margin:0 0 22px;text-align:center;font-size:clamp(2rem,4vw,2.7rem);font-weight:650;letter-spacing:.12em}
+  form{display:flex;align-items:flex-end;gap:9px;padding:8px 9px 8px 16px;border:1px solid #2f2f2f;background:#1e1e1e;border-radius:26px}
+  form:focus-within{border-color:#777}
+  textarea{flex:1;min-width:0;min-height:34px;max-height:140px;padding:7px 0;background:none;border:0;outline:0;resize:none}
+  textarea::placeholder{color:#a1a1a1}
+  #send{flex:none;width:36px;height:36px;border-radius:50%;background:#fff;color:#000;font-weight:750;font-size:1.25rem}
+  #send:disabled{background:#444;color:#bbb;cursor:default}
+  #error{margin:8px 8px 0;color:#e5a9a9;font-size:.83rem}
+  #error:empty{display:none}
+  .pending{color:var(--muted);font-size:.9rem}
+  main.empty #thread{display:none}
+  main.empty .composer{margin-block:auto;padding-bottom:54px;max-width:660px}
+  main.empty .composer h1{display:block}
+  @media(max-width:680px){
+    .shell,.shell.closed{grid-template-columns:minmax(0,1fr)}
+    aside{position:fixed;inset:0 auto 0 0;width:min(78vw,252px);z-index:2;box-shadow:0 0 0 100vmax #0008}
+    .shell:not(.closed) .top{z-index:3;align-self:flex-end}
+  }
+</style>
+</head>
+<body>
+<div class="shell" id="shell">
+  <aside id="sidebar" aria-label="Conversations">
+    <p class="brand">MECA</p>
+    <button class="new" id="new" type="button">+ Nouveau chat</button>
+    <h2>Récents</h2>
+    <div id="history"></div>
+  </aside>
+  <main id="main" class="empty">
+    <div class="top">
+      <button id="toggle" type="button" aria-controls="sidebar" aria-expanded="true" aria-label="Afficher ou masquer les conversations">☰</button>
+    </div>
+    <div id="thread" aria-label="Conversation"><div id="messages" role="log" aria-live="polite"></div></div>
+    <section class="composer" aria-label="Saisie">
+      <h1>MECA</h1>
+      <form id="form">
+        <textarea id="prompt" rows="1" maxlength="4000" placeholder="Demander à MECA..." aria-label="Votre question"></textarea>
+        <button id="send" type="submit" aria-label="Envoyer" disabled>↑</button>
+      </form>
+      <p id="error" role="status"></p>
+    </section>
+  </main>
+</div>
+<script>
+const API_BASE_URL = (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1" || window.location.protocol === "file:") ? "http://127.0.0.1:8000" : "https://REMPLACER-PAR-TON-LIEN-RENDER.onrender.com";
+
+const storageKey = "meca_chat_history";
+const element = id => document.getElementById(id);
+const prompt = element("prompt");
+const mobile = window.matchMedia("(max-width: 680px)");
+const pending = new Set();
+const number = new Intl.NumberFormat("fr-FR", {maximumFractionDigits: 2});
+let active = null;
+let chats = [];
+try {
+  const current = localStorage.getItem(storageKey);
+  const legacy = current === null ? localStorage.getItem("techno.conversations.v1") : null;
+  const saved = JSON.parse(current ?? legacy ?? "[]");
+  if (Array.isArray(saved)) chats = saved.filter(chat => typeof chat?.id === "string" && Array.isArray(chat.messages));
+  if (legacy !== null && Array.isArray(saved)) localStorage.setItem(storageKey, JSON.stringify(chats));
+} catch { /* Start with an empty session if storage is unavailable or malformed. */ }
+
+function node(tag, className = "", text) {
+  const item = document.createElement(tag);
+  if (className) item.className = className;
+  if (text !== undefined) item.textContent = text;
+  return item;
+}
+
+function save() {
+  try { localStorage.setItem(storageKey, JSON.stringify(chats)); }
+  catch { element("error").textContent = "Le navigateur n’a pas pu enregistrer l’historique."; }
+}
+
+function sidebar(open) {
+  element("sidebar").hidden = !open;
+  element("shell").classList.toggle("closed", !open);
+  element("toggle").setAttribute("aria-expanded", String(open));
+}
+sidebar(!mobile.matches);
+element("toggle").onclick = () => sidebar(element("sidebar").hidden);
+
+function select(id) {
+  active = id;
+  prompt.value = "";
+  prompt.style.height = "auto";
+  element("error").textContent = "";
+  if (mobile.matches) sidebar(false);
+  render();
+  prompt.focus();
+}
+element("new").onclick = () => select(null);
+
+function link(title, url) {
+  try {
+    const target = new URL(url);
+    if (!["https:", "http:"].includes(target.protocol)) return node("span", "", title);
+    const anchor = node("a", "", title);
+    anchor.href = target.href;
+    anchor.target = "_blank";
+    anchor.rel = "noopener noreferrer";
+    return anchor;
+  } catch { return node("span", "", title); }
+}
+
+function writeReply(container, text) {
+  for (const paragraph of text.split(/\n{2,}/)) {
+    const line = node("p");
+    const tokens = /\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g;
+    let from = 0;
+    for (const match of paragraph.matchAll(tokens)) {
+      line.append(paragraph.slice(from, match.index));
+      if (match[1]) {
+        const bold = node("strong");
+        const nestedLink = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/.exec(match[1]);
+        bold.append(nestedLink ? link(nestedLink[1], nestedLink[2]) : match[1]);
+        line.append(bold);
+      } else {
+        line.append(link(match[2], match[3]));
+      }
+      from = match.index + match[0].length;
+    }
+    line.append(paragraph.slice(from));
+    container.append(line);
+  }
+}
+
+function marketPanel(data) {
+  const panel = node("details");
+  panel.append(node("summary", "", "Voir les indicateurs et le graphique"));
+  const values = node("dl");
+  for (const [label, value, unit] of [
+    ["Actif", data.ticker, ""], ["Cours", data.price, ""], ["Variation sur le graphique", data.change_pct, " %"],
+    ["Score MECA", data.risk_score, " /100"], ["Probabilité haussière", data.bullish_prob, " %"],
+    ["Sharpe", data.sharpe, ""], ["Volatilité", data.volatility, " %"]
+  ]) {
+    const item = node("div");
+    const formatted = Number.isFinite(value) ? number.format(value) + unit : (typeof value === "string" ? value : "—");
+    item.append(node("dt", "", label), node("dd", "", formatted));
+    values.append(item);
+  }
+  panel.append(values);
+  if (!Array.isArray(data.closes) || !data.closes.length || !data.closes.every(Number.isFinite)) return panel;
+  const chart = node("canvas", "price-chart");
+  chart.setAttribute("role", "img");
+  chart.setAttribute("aria-label", "Évolution du cours de " + data.ticker);
+  panel.append(chart);
+  chart.draw = () => {
+    if (!panel.open || !chart.clientWidth) return;
+    const width = chart.clientWidth, height = chart.clientHeight, scale = window.devicePixelRatio || 1;
+    chart.width = width * scale;
+    chart.height = height * scale;
+    const ctx = chart.getContext("2d");
+    ctx.scale(scale, scale);
+    const low = Math.min(...data.closes), range = Math.max(...data.closes) - low;
+    const pad = 8, floor = height - 23;
+    ctx.strokeStyle = "#303030";
+    for (const y of [pad, (pad + floor) / 2, floor]) {
+      ctx.beginPath(); ctx.moveTo(pad, y); ctx.lineTo(width - pad, y); ctx.stroke();
+    }
+    ctx.beginPath();
+    data.closes.forEach((value, index) => {
+      const x = pad + (width - 2 * pad) * index / Math.max(data.closes.length - 1, 1);
+      const y = range ? floor - (floor - pad) * (value - low) / range : (pad + floor) / 2;
+      if (index) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+    });
+    ctx.strokeStyle = "#ececec"; ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = "#aaa"; ctx.font = "11px system-ui";
+    ctx.fillText(data.dates[0] || "", pad, height - 5);
+    ctx.textAlign = "right";
+    ctx.fillText(data.dates.at(-1) || "", width - pad, height - 5);
+  };
+  panel.addEventListener("toggle", chart.draw);
+  return panel;
+}
+window.addEventListener("resize", () => document.querySelectorAll(".price-chart").forEach(chart => chart.draw()));
+
+function render() {
+  const turns = chats.find(item => item.id === active)?.messages || [];
+  element("main").classList.toggle("empty", turns.length === 0);
+  element("send").disabled = pending.has(active) || !prompt.value.trim();
+  const history = element("history");
+  history.replaceChildren();
+  for (const item of [...chats].sort((a, b) => b.updatedAt - a.updatedAt)) {
+    const row = node("div", item.id === active ? "row active" : "row");
+    const open = node("button", "open", item.title);
+    if (item.id === active) open.setAttribute("aria-current", "true");
+    open.onclick = () => select(item.id);
+    const remove = node("button", "delete", "×");
+    remove.setAttribute("aria-label", "Supprimer " + item.title);
+    remove.onclick = () => {
+      chats = chats.filter(chat => chat.id !== item.id);
+      if (active === item.id) select(null); else render();
+      save();
+    };
+    row.append(open, remove);
+    history.append(row);
+  }
+  const messages = element("messages");
+  messages.replaceChildren();
+  for (const turn of turns) {
+    if (turn.role === "user") {
+      messages.append(node("div", "bubble", turn.content));
+      continue;
+    }
+    const answer = node("article", "answer");
+    const mark = node("div", "mark", "M");
+    mark.setAttribute("aria-label", "MECA");
+    const body = node("div", "answer-body");
+    writeReply(body, turn.content.replace(/\bTECHNO\b/g, "MECA"));
+    if (turn.sources?.length) {
+      const links = node("ul", "links");
+      for (const source of turn.sources) {
+        const item = node("li");
+        item.append(link(source.title, source.url));
+        if (source.meta && source.meta !== source.title) item.append(" · " + source.meta);
+        links.append(item);
+      }
+      body.append(links);
+    }
+    if (turn.market_data) body.append(marketPanel(turn.market_data));
+    answer.append(mark, body);
+    messages.append(answer);
+  }
+  if (pending.has(active)) messages.append(node("p", "pending", "MECA analyse votre question…"));
+  element("thread").scrollTop = element("thread").scrollHeight;
+}
+
+prompt.addEventListener("input", () => {
+  prompt.style.height = "auto";
+  prompt.style.height = Math.min(prompt.scrollHeight, 140) + "px";
+  element("send").disabled = pending.has(active) || !prompt.value.trim();
+});
+prompt.addEventListener("keydown", event => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    element("form").requestSubmit();
+  }
+});
+element("form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const message = prompt.value.trim();
+  if (!message || pending.has(active)) return;
+  let chat = chats.find(item => item.id === active);
+  if (!chat) {
+    chat = {id: crypto.randomUUID?.() || Date.now() + "-" + Math.random(), title: message.slice(0, 36), messages: []};
+    chats.push(chat);
+    active = chat.id;
+  }
+  const id = chat.id;
+  const history = chat.messages.slice(-100).map(({role, content}) => ({role, content}));
+  chat.messages.push({role: "user", content: message});
+  chat.updatedAt = Date.now();
+  pending.add(id);
+  prompt.value = "";
+  prompt.style.height = "auto";
+  element("error").textContent = "";
+  save();
+  render();
+  try {
+    const response = await fetch(API_BASE_URL + "/api/chat", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({message, history}), signal: AbortSignal.timeout(90_000)
+    });
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    const result = await response.json();
+    if (typeof result.reply !== "string") throw new Error("Format de réponse invalide");
+    const target = chats.find(item => item.id === id);
+    if (target) {
+      target.messages.push({role: "assistant", content: result.reply, sources: result.sources, market_data: result.market_data});
+      target.updatedAt = Date.now();
+      save();
+    }
+  } catch {
+    if (active === id) {
+      element("error").textContent = "Le serveur MECA n’a pas répondu. Vous pouvez renvoyer votre question.";
+      if (!prompt.value.trim()) prompt.value = message;
+    }
+  } finally {
+    pending.delete(id);
+    render();
+  }
+});
+render();
+</script>
+</body>
+</html>

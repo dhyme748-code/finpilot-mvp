@@ -9,6 +9,15 @@ from functools import lru_cache
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
+__all__ = [
+    "CONFIDENCE_THRESHOLD",
+    "extract_relevant_sentences",
+    "extract_sourced_sentences",
+    "find_best_card",
+    "normalize",
+    "query_terms",
+]
+
 
 @dataclass(frozen=True)
 class Fiche:
@@ -74,8 +83,8 @@ FICHES = (
           "La FinTech regroupe les usages de la technologie dans les services financiers, par exemple les paiements numériques, l’analyse automatisée et les plateformes de financement. La qualité des données, la protection des utilisateurs et la résilience opérationnelle en font partie."),
     Fiche("Chômage", "chômage emploi taux chômage population active",
           "Le taux de chômage rapporte le nombre de chômeurs à la population active. Dans les comparaisons internationales, la définition tient notamment compte de la disponibilité et de la recherche d’un emploi. Le taux d’activité complète cet indicateur."),
-    Fiche("Fonctionnement de TECHNO", "techno finpilot fonctionnement assistant moteur modèle prédiction scraping",
-          "TECHNO calcule ses indicateurs à partir des cours et analyse les titres d’actualité avec ses modèles locaux. Pour une question théorique, il recherche une fiche par similarité textuelle. Une probabilité de hausse reste une estimation du modèle."),
+    Fiche("Fonctionnement de MECA", "meca techno finpilot fonctionnement assistant moteur modèle prédiction scraping",
+          "MECA calcule ses indicateurs à partir des cours et analyse les titres d’actualité avec ses modèles locaux. Pour une question théorique, il recherche une fiche par similarité textuelle. Une probabilité de hausse reste une estimation du modèle."),
     Fiche("Principes d’investissement", "comment investir débuter investissement placement épargne horizon objectif frais",
           "Pour comparer des placements, commencez par définir l’objectif, l’horizon et la perte que vous pourriez supporter. Examinez ensuite les frais, la diversification et la disponibilité des fonds. Une somme destinée à une dépense proche a des besoins différents d’une épargne de long terme."),
 )
@@ -124,3 +133,60 @@ def find_best_card(question):
     scores = cosine_similarity(vector, matrix)[0]
     best = int(scores.argmax())
     return FICHES[best], float(scores[best])
+
+
+def extract_relevant_sentences(query, texts, top_k=3):
+    """Renvoie jusqu'à top_k phrases pertinentes issues des textes fournis."""
+    if isinstance(texts, str):
+        texts = (texts,)
+    return [sentence for sentence, _ in _rank_sentences(query, texts, top_k)]
+
+
+def extract_sourced_sentences(query, documents, top_k=4):
+    """Classe les phrases de documents contenant un texte, une source et une URL."""
+    documents = list(documents)
+    return [
+        {
+            "sentence": sentence,
+            "title": document.get("title") or document.get("source") or document["url"],
+            "source": document.get("source") or document.get("title") or document["url"],
+            "url": document["url"],
+            "date": document.get("date"),
+        }
+        for sentence, index in _rank_sentences(query, (document["text"] for document in documents), top_k)
+        for document in (documents[index],)
+    ]
+
+
+def _rank_sentences(query, texts, top_k):
+    query = " ".join(query_terms(query))
+    if not query or top_k <= 0:
+        return []
+    candidates = {}
+    for source, text in enumerate(texts):
+        for paragraph in re.split(r"\n\s*\n", text):
+            # Les séparateurs décimaux et les initiales ne terminent pas une phrase.
+            sentences = re.split(r"(?<!\b[A-ZÀ-Ü])(?<=[.!?…])\s+", paragraph)
+            for sentence in sentences:
+                sentence = " ".join(sentence.split())
+                terms = " ".join(query_terms(sentence))
+                if terms:
+                    candidates.setdefault(terms, (sentence, source))
+    if not candidates:
+        return []
+    vectorizer = TfidfVectorizer(ngram_range=(1, 2), token_pattern=r"\b\w+\b")
+    matrix = vectorizer.fit_transform(candidates)
+    scores = cosine_similarity(vectorizer.transform([query]), matrix)[0]
+    results = []
+    selected = []
+    rows = list(candidates.values())
+    for index in scores.argsort()[::-1]:
+        if scores[index] <= 0:
+            break
+        if selected and cosine_similarity(matrix[index], matrix[selected]).max() >= 0.75:
+            continue
+        results.append(rows[index])
+        selected.append(index)
+        if len(results) >= top_k:
+            break
+    return results

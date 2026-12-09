@@ -1,4 +1,4 @@
-"""Entraînement et variables partagées par les modèles locaux de FinPilot."""
+"""Entraînement et variables partagées par les modèles locaux de MECA."""
 
 import json
 import os
