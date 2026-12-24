@@ -4,6 +4,7 @@ import logging
 import re
 from functools import lru_cache
 from math import isfinite
+from typing import Literal
 from urllib.parse import urlsplit
 
 import joblib
@@ -12,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 import chat_engine as engine
+import db
 from knowledge_base import normalize
 from train_model import MODEL_PATH, fetch_news, market_history
 from web_scraper import (
@@ -37,6 +39,14 @@ class Turn(BaseModel):
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     history: list[Turn] = Field(default_factory=list, max_length=100)
+
+
+class FeedbackRequest(BaseModel):
+    rating: Literal[-1, 1]
+    ticker: str | None = Field(default=None, max_length=20)
+    question: str | None = Field(default=None, max_length=1000)
+    reply_excerpt: str | None = Field(default=None, max_length=2000)
+    comment: str | None = Field(default=None, max_length=500)
 
 
 class Source(BaseModel):
@@ -68,7 +78,25 @@ class ChatResponse(BaseModel):
 @app.get("/")
 @app.get("/health")
 def health():
-    return {"status": "ok", "engine": "MECA"}
+    return {"status": "ok", "engine": "MECA", "db_configured": db.is_configured()}
+
+
+@app.post("/api/feedback")
+def feedback(request: FeedbackRequest):
+    if not db.is_configured():
+        raise HTTPException(503, "Base de données non configurée.")
+    try:
+        db.save_feedback(
+            request.rating,
+            ticker=request.ticker.strip().upper() if request.ticker else None,
+            question=request.question.strip() if request.question else None,
+            reply_excerpt=request.reply_excerpt.strip() if request.reply_excerpt else None,
+            comment=request.comment.strip() if request.comment else None,
+        )
+    except Exception:
+        logger.exception("Impossible d'enregistrer le retour qualité")
+        raise HTTPException(503, "Enregistrement indisponible.")
+    return {"status": "ok"}
 
 
 @lru_cache(maxsize=2)
@@ -110,10 +138,30 @@ def referenced_ticker(message, history):
     return None
 
 
+def _read_news_fallback(ticker, limit):
+    if not db.is_configured():
+        return []
+    try:
+        return db.read_market_news(ticker, limit=limit)
+    except Exception:
+        logger.warning("Lecture de secours market_news impossible pour %s", ticker, exc_info=True)
+        return []
+
+
+def load_macro_news():
+    try:
+        return scrape_macro_news()
+    except NewsUnavailable:
+        cached = _read_news_fallback("MACRO", limit=6)
+        if cached:
+            return cached
+        raise
+
+
 def academic_response(message):
     try:
         papers = scrape_academic_papers(message)
-    except (OSError, ValueError):
+    except Exception:
         logger.exception("Recherche académique indisponible")
         papers = []
     sources = [
@@ -129,7 +177,9 @@ def market_response(message, ticker, model):
     try:
         articles, _ = fetch_news(ticker)
     except NewsUnavailable:
-        articles = []
+        articles = _read_news_fallback(ticker, limit=10)
+    if not articles:
+        articles = _read_news_fallback(ticker, limit=10)
     news = score_articles(articles, model.get("sentiment_model") if model else None)
     indicators = None
     data = None
@@ -170,11 +220,13 @@ def chat(request: ChatRequest):
     model = current_model()
     try:
         pages = deep_web_scrape(message)
-    except (OSError, ValueError):
+    except Exception:
         logger.exception("Recherche web indisponible")
         pages = []
     web_sources = []
-    synthesis = engine.web_synthesis(message, pages, engine.corpus_pages(), model, sources_out=web_sources)
+    synthesis = engine.web_synthesis(message, pages, [], model, sources_out=web_sources)
+    if not synthesis:
+        synthesis = engine.web_synthesis(message, [], engine.corpus_pages(), model, sources_out=web_sources)
     data = None
     if ticker:
         reply, sources, data = market_response(message, ticker, model)
@@ -182,7 +234,7 @@ def chat(request: ChatRequest):
         sources = []
         if engine.is_macro_question(message):
             point = engine.macro_reply(
-                lambda symbol: market_history(symbol, "1y"), scrape_macro_news, sources=sources,
+                lambda symbol: market_history(symbol, "1y"), load_macro_news, sources=sources,
             )
             reply = "\n\n".join(filter(None, (point, engine.general_reply(message, web_found=True))))
         else:
