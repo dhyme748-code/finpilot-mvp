@@ -148,7 +148,7 @@ def general_reply(question, *, web_found=False, concept_loader=None, sources=Non
         sections.append(f"**{label}{card.titre}**\n\n{card.contenu}")
     if reference:
         if sources is not None:
-            sources.append({"title": reference["title"], "url": reference["url"], "meta": "Wikip?dia"})
+            sources.append({"title": reference["title"], "url": reference["url"], "meta": "Wikipédia"})
         title = escape_markdown(reference["title"])
         summary = escape_markdown(reference["summary"])
         sections.append(f"**Complément Wikipédia · {title}**\n\n{summary}\n\n[Lire l'article]({reference['url']})")
@@ -159,7 +159,7 @@ def general_reply(question, *, web_found=False, concept_loader=None, sources=Non
 def corpus_pages():
     try:
         return read_scraped_corpus()
-    except (OSError, ValueError):
+    except Exception:
         return []
 
 def web_synthesis(question, live_pages, archive, model, *, sources_out=None):
@@ -173,7 +173,7 @@ def web_synthesis(question, live_pages, archive, model, *, sources_out=None):
     classifier = model.get("sentiment_model") if model else None
     scored = score_articles([{"title": item["sentence"]} for item in extracts], classifier)
     score = float(np.mean([row["sentiment"] for row in scored]))
-    origin = "pages consultées en direct" if from_web else "mémoire web locale"
+    origin = "pages consultées en direct" if from_web else "base de connaissances MECA"
     sources = {}
     lines = [f"**Synthèse web · {origin}**", ""]
     for item in extracts:
