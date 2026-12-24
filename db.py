@@ -81,6 +81,19 @@ def init_db():
             """)
             cur.execute("ALTER TABLE scraped_documents ENABLE ROW LEVEL SECURITY;")
             cur.execute("ALTER TABLE market_news ENABLE ROW LEVEL SECURITY;")
+                        cur.execute("""
+                CREATE TABLE IF NOT EXISTS user_feedback (
+                    id BIGSERIAL PRIMARY KEY,
+                    rating SMALLINT NOT NULL CHECK (rating IN (-1, 1)),
+                    ticker TEXT,
+                    question TEXT,
+                    reply_excerpt TEXT,
+                    comment TEXT,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+            """)
+            cur.execute("ALTER TABLE user_feedback ENABLE ROW LEVEL SECURITY;")
+
 
 
 def save_documents(pages):
@@ -221,3 +234,45 @@ def save_market_news(articles, *, ticker="", category="market"):
                 list(deduped.values()),
             )
     return len(deduped)
+def read_market_news(ticker, limit=10):
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT url, title, source, published_at, sentiment
+                FROM market_news
+                WHERE ticker = %s
+                ORDER BY COALESCE(published_at, collected_at) DESC
+                LIMIT %s
+                """,
+                (ticker, limit),
+            )
+            rows = cur.fetchall()
+
+    articles = []
+    for url, title, source, published_at, sentiment in rows:
+        article = {
+            "url": url,
+            "title": title,
+            "source": source or "Archive MECA",
+            "date": published_at.astimezone(timezone.utc).isoformat() if published_at else None,
+        }
+        if sentiment is not None:
+            article["sentiment"] = float(sentiment)
+        articles.append(article)
+    return articles
+
+
+def save_feedback(rating, *, ticker=None, question=None, reply_excerpt=None, comment=None):
+    if rating not in (-1, 1):
+        raise ValueError("La note doit valoir -1 ou 1.")
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO user_feedback (rating, ticker, question, reply_excerpt, comment)
+                VALUES (%s, %s, %s, %s, %s)
+                """,
+                (rating, ticker, question, reply_excerpt, comment),
+            )
+
