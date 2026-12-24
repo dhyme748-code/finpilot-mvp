@@ -22,6 +22,7 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import SGDClassifier
 
 from knowledge_base import query_terms
+import db
 
 __all__ = [
     "NewsUnavailable",
@@ -351,16 +352,34 @@ def _scrape_page(url):
     }
 
 
-def read_scraped_corpus():
+def _read_local_corpus():
     if not CORPUS_PATH.exists():
         return []
     with CORPUS_PATH.open(encoding="utf-8") as file:
         return json.load(file)
 
 
+def read_scraped_corpus():
+    if db.is_configured():
+        try:
+            return db.read_documents()
+        except Exception as exc:
+            print(f"[MECA] Lecture Supabase impossible, repli JSON local : {exc}", flush=True)
+    return _read_local_corpus()
+
+
 def _save_pages(pages):
+    pages = list(pages)
+    if not pages:
+        return
+    if db.is_configured():
+        try:
+            db.save_documents(pages)
+            return
+        except Exception as exc:
+            print(f"[MECA] Écriture Supabase impossible, repli JSON local : {exc}", flush=True)
     with CORPUS_LOCK:
-        index = {page["url"]: page for page in read_scraped_corpus()}
+        index = {page["url"]: page for page in _read_local_corpus()}
         for page in pages:
             previous = index.get(page["url"], {})
             if previous.get("abstract") and not previous.get("search_excerpt") and (
