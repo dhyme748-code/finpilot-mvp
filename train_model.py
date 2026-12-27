@@ -14,6 +14,7 @@ import pandas as pd
 import yfinance as yf
 from sklearn.ensemble import IsolationForest, RandomForestClassifier
 
+import db
 from web_scraper import (
     NewsUnavailable, article_date, article_key, lexical_score, scrape_financial_news,
     seed_sentiment_model, weak_label,
@@ -42,6 +43,23 @@ def collect_news(symbols):
                 batches[symbol] = job.result()
             except NewsUnavailable:
                 continue
+    return batches
+
+
+def load_supabase_news(symbols, limit=5000):
+    """Charge l'historique accumulé dans Supabase pour éviter de dépendre des flux RSS directs."""
+    if not db.is_configured():
+        return {}
+    fetched_at = datetime.now(timezone.utc).isoformat()
+    batches = {}
+    for symbol in symbols:
+        try:
+            articles = db.read_market_news(symbol, limit=limit)
+            if articles:
+                batches[symbol] = (articles, fetched_at)
+                print(f"[MECA] {symbol} : {len(articles)} actualités chargées depuis Supabase.", flush=True)
+        except Exception as exc:
+            print(f"[MECA] Lecture Supabase ignorée pour {symbol} : {exc}", flush=True)
     return batches
 
 
@@ -174,8 +192,15 @@ def update_online(symbol, articles, fetched_at):
 
 def train_models(news_batches=None):
     bundle = joblib.load(MODEL_PATH) if MODEL_PATH.exists() else {"meta": {}}
-    news_batches = news_batches or {}
-    batches = {**collect_news(symbol for symbol in ASSETS if symbol not in news_batches), **news_batches}
+    news_batches = dict(news_batches or {})
+    missing = [symbol for symbol in ASSETS if symbol not in news_batches]
+    if missing:
+        news_batches.update(load_supabase_news(missing))
+    still_missing = [symbol for symbol in ASSETS if symbol not in news_batches]
+    if still_missing:
+        batches = {**collect_news(still_missing), **news_batches}
+    else:
+        batches = news_batches
     bundle = merge_news(bundle, batches)
     bundle["news_fetched_at"] = {
         **bundle.get("news_fetched_at", {}), **{symbol: at for symbol, (_, at) in batches.items()},
