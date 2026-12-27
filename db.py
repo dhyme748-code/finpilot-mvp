@@ -81,7 +81,7 @@ def init_db():
             """)
             cur.execute("ALTER TABLE scraped_documents ENABLE ROW LEVEL SECURITY;")
             cur.execute("ALTER TABLE market_news ENABLE ROW LEVEL SECURITY;")
-                        cur.execute("""
+            cur.execute("""
                 CREATE TABLE IF NOT EXISTS user_feedback (
                     id BIGSERIAL PRIMARY KEY,
                     rating SMALLINT NOT NULL CHECK (rating IN (-1, 1)),
@@ -93,7 +93,6 @@ def init_db():
                 );
             """)
             cur.execute("ALTER TABLE user_feedback ENABLE ROW LEVEL SECURITY;")
-
 
 
 def save_documents(pages):
@@ -234,6 +233,8 @@ def save_market_news(articles, *, ticker="", category="market"):
                 list(deduped.values()),
             )
     return len(deduped)
+
+
 def read_market_news(ticker, limit=10):
     with _connect() as conn:
         with conn.cursor() as cur:
@@ -275,4 +276,3 @@ def save_feedback(rating, *, ticker=None, question=None, reply_excerpt=None, com
                 """,
                 (rating, ticker, question, reply_excerpt, comment),
             )
-
