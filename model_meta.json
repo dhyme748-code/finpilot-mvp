@@ -1,5 +1,5 @@
 {
-  "trained_at": "2026-12-05T15:59:24.577985+00:00",
+  "trained_at": "2026-12-27T21:19:39.190948+00:00",
   "assets": [
     "AAPL",
     "MSFT",
@@ -8,16 +8,16 @@
     "^FCHI",
     "EURUSD=X"
   ],
-  "accuracy": 0.5059263880224579,
-  "anomaly_rate": 0.02744853399875234,
-  "test_start": "2025-12-05",
-  "test_samples": 1603,
-  "articles_scraped": 629,
-  "articles_learned": 31,
-  "last_web_connection": "2026-12-05T17:29:44.408652+00:00",
+  "accuracy": 0.505,
+  "anomaly_rate": 0.045,
+  "test_start": "2025-12-27",
+  "test_samples": 1600,
+  "articles_scraped": 745,
+  "articles_learned": 39,
+  "last_web_connection": "2026-12-27T21:19:26.856287+00:00",
   "train_samples_with_news": 0,
-  "test_samples_with_news": 116,
-  "production_samples_with_news": 116,
-  "news_test_accuracy": 0.509090909090909,
-  "news_test_samples": 55
+  "test_samples_with_news": 179,
+  "production_samples_with_news": 179,
+  "news_test_accuracy": 0.5679012345679012,
+  "news_test_samples": 81
 }
